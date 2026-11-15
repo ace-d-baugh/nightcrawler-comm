@@ -35,6 +35,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -195,7 +201,7 @@ private fun MainScreen(vm: AutoCommViewModel, onFind: (String) -> Unit, onRename
             Row(Modifier.height(tileH), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 vm.directions.forEach { m ->
                     val id = m.id
-                    val t = if (m.id == "dir1" || m.id == "dir3") Target.BOTH else target
+                    val t = Target.BOTH // signals always go to both panels
                     val icon = when (m.id) {
                         "dir0" -> Fa.ArrowLeft
                         "dir1" -> Icons.Filled.UTurnLeft
@@ -203,8 +209,8 @@ private fun MainScreen(vm: AutoCommViewModel, onFind: (String) -> Unit, onRename
                         else -> Fa.ArrowRight
                     }
                     val big = m.id == "dir1"
-                    Tile(active == id, rgb(m.style.color), true, { vm.toggle(id, m, t) }, Modifier.weight(1f)) {
-                        Icon(icon, m.name, Modifier.size(if (big) 52.dp else 40.dp), tint = if (active == id) rgb(m.style.color) else Color.White)
+                    Tile(id in active.values, rgb(m.style.color), true, { vm.toggle(id, m, t) }, Modifier.weight(1f)) {
+                        Icon(icon, m.name, Modifier.size(if (big) 52.dp else 40.dp), tint = if (id in active.values) rgb(m.style.color) else Color.White)
                     }
                 }
             }
@@ -219,7 +225,7 @@ private fun MainScreen(vm: AutoCommViewModel, onFind: (String) -> Unit, onRename
                                 val key = "q$idx"
                                 val m = messages.firstOrNull { it.id == quick.getOrNull(idx) }
                                 val accent = if (m == null || !m.isText) Color.White else rgb(m.style.color)
-                                Tile(active == key, accent, m != null, { vm.toggleQuick(idx) }, Modifier.weight(1f)) {
+                                Tile(key in active.values, accent, m != null, { vm.toggleQuick(idx) }, Modifier.weight(1f)) {
                                     MessageFace(m, Modifier.fillMaxSize().padding(4.dp), fontSize = 15)
                                     if (m != null) TargetDot(m.target, Modifier.align(Alignment.TopEnd).padding(8.dp))
                                 }
@@ -329,11 +335,30 @@ private fun Tile(
     Box(
         modifier
             .fillMaxHeight()
-            .then(if (active) Modifier.shadow(16.dp, shape, ambientColor = color, spotColor = color) else Modifier)
+            // Glow drawn by hand: an elevation shadow shows through the tinted tile as a gray box.
+            .drawBehind {
+                if (!active) return@drawBehind
+                val r = 16.dp.toPx()
+                for (i in 1..6) {
+                    val g = i * 2.dp.toPx()
+                    drawRoundRect(
+                        color.copy(alpha = 0.16f - i * 0.022f),
+                        topLeft = Offset(-g, -g),
+                        size = Size(size.width + 2 * g, size.height + 2 * g),
+                        cornerRadius = CornerRadius(r + g),
+                        style = Stroke(2.dp.toPx()),
+                    )
+                }
+            }
             .clip(shape)
-            .background(if (active) color.copy(alpha = 0.22f) else TileBg)
+            .background(if (active) lerp(TileBg, color, 0.22f) else TileBg)
             .border(if (active) 3.dp else 1.dp, if (active) color else Line, shape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null, // no gray press overlay
+                enabled = enabled,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center
     ) { content() }
 }

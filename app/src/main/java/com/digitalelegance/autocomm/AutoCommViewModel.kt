@@ -121,8 +121,12 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     )
     val voiceStyle: StateFlow<TextStyle> = _voiceStyle.asStateFlow()
 
-    private val _active = MutableStateFlow<String?>(null)
-    val active: StateFlow<String?> = _active.asStateFlow()
+    /** Which button is live on each panel: role ("front"/"rear") → button key. Panels are independent. */
+    private val _active = MutableStateFlow<Map<String, String>>(emptyMap())
+    val active: StateFlow<Map<String, String>> = _active.asStateFlow()
+
+    /** Quick-slot indexes change when slots move, so drop their highlights (panels keep showing). */
+    private fun clearQuickHighlights() = _active.update { m -> m.filterValues { !it.startsWith("q") } }
 
     private val _power = MutableStateFlow(true)
     val power: StateFlow<Boolean> = _power.asStateFlow()
@@ -139,7 +143,6 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     val names: StateFlow<Map<String, String>> = _names.asStateFlow()
 
     private var started = false
-    private var activeTarget: Target? = null
     private val readyJobs = mutableMapOf<String, Job>()
     private val pushJobs = mutableMapOf<String, Job>()
 
@@ -225,7 +228,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     fun moveQuick(from: Int, to: Int) {
         if (to !in 0 until QUICK_SLOTS || from / SET_SLOTS != to / SET_SLOTS) return // stay within the set
         saveQuick(_quick.value.toMutableList().also { val t = it[from]; it[from] = it[to]; it[to] = t })
-        _active.value = null
+        clearQuickHighlights()
     }
 
     /** Remove from quick responses (not from saved); everything below it in the same set moves up. */
@@ -235,7 +238,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
         for (i in index until end) l[i] = l[i + 1]
         l[end] = null
         saveQuick(l)
-        _active.value = null
+        clearQuickHighlights()
     }
 
     /** Remove every use of [id], closing gaps within each set. */
@@ -252,7 +255,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
             list.forEach { put(JSONObject().put("id", it.id).put("sec", it.seconds)) }
         }.toString()).apply()
         _stickers.update { it + (role to list) }
-        val busy = _active.value != null && activeTarget?.let { role in roles(it) } == true
+        val busy = _active.value.containsKey(role)
         if (!busy) showSticker(role)
     }
 
@@ -510,26 +513,38 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
         toggle("q$index", m, m.target)
     }
 
+    /**
+     * Press a button: if it's already live on its panel(s), turn everything off — both panels go back
+     * to their bumper stickers. Otherwise show it on its panel(s).
+     */
     fun toggle(key: String, m: Message, target: Target) {
-        if (_active.value == key) {
-            val t = activeTarget ?: target
-            _active.value = null
-            activeTarget = null
-            roles(t).forEach { showSticker(it) }
+        val rs = roles(target)
+        if (rs.all { _active.value[it] == key }) {
+            _active.value = emptyMap()
+            listOf("front", "rear").forEach { showSticker(it) }
         } else {
             display(key, m, target)
         }
     }
 
-    /** Show on [target]; any panel not targeted goes back to its bumper sticker. */
+    /**
+     * Show on [target]'s panel(s). A single-panel message leaves the other panel alone, unless that panel
+     * was showing a both-panels message — then it goes back to its bumper sticker.
+     */
     fun display(key: String, m: Message, target: Target, frames: Frames? = null) {
-        _active.value = key
-        activeTarget = target
-        _power.value = true
-        roles(target).forEach { show(it, m, frames) }
-        (roles(Target.BOTH) - roles(target).toSet()).forEach { role ->
-            if (_shown.value[role]?.msg?.id != "sticker:$role") showSticker(role)
+        val rs = roles(target)
+        val others = listOf("front", "rear") - rs.toSet()
+        val a = _active.value
+        others.forEach { o ->
+            val k = a[o]
+            if (k != null && rs.any { a[it] == k }) { // other panel shares a "both" message with this one
+                _active.update { it - o }
+                showSticker(o)
+            }
         }
+        _active.update { cur -> cur + rs.associateWith { key } }
+        _power.value = true
+        rs.forEach { show(it, m, frames) }
     }
 
     fun sendStudio(m: Message, frames: Frames? = null) = display(STUDIO_ID, m, m.target, frames)

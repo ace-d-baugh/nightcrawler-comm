@@ -168,14 +168,22 @@ fun StickersPage(
         listOf("front", "rear").forEach { role ->
             val items = stickers[role].orEmpty()
             var frames by remember(role) { mutableStateOf<Frames?>(null) }
+            var sizeKb by remember(role) { mutableStateOf<Int?>(null) }
             LaunchedEffect(items, messages, w, h) {
-                frames = withContext(Dispatchers.Default) { vm.stickerFrames(items, w, h) }
+                withContext(Dispatchers.Default) {
+                    val f = vm.stickerFrames(items, w, h)
+                    frames = f
+                    sizeKb = f?.encode()?.first?.size?.let { (it + 1023) / 1024 }
+                }
             }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(names[role] ?: role, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                        Text(if (items.isEmpty()) "Off" else "${items.size} in loop", color = Color.Gray)
+                        Text(
+                            if (items.isEmpty()) "Off" else "${items.size} in loop" + (sizeKb?.let { " · $it KB" } ?: ""),
+                            color = Color.Gray,
+                        )
                     }
                     LedPreview(frames, w, h)
                     items.forEachIndexed { i, item ->

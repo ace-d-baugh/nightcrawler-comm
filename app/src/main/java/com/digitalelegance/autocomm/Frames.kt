@@ -10,6 +10,11 @@ class Frames(val w: Int, val h: Int, val pixels: List<IntArray>, val delays: Lis
 
     val count get() = pixels.size
 
+    /** Actual playback time once delays are quantized to the GIF's 10ms units with a 20ms floor
+     *  (matches GifWriter.encode's per-frame rounding), plus a small safety margin for transfer
+     *  and firmware latency so the freeze-frame upload never races the panel's own loop. */
+    fun playbackMs(): Long = delays.sumOf { max(2, (it + 5) / 10) * 10L } + 150L
+
     /** Nearest-neighbour scale to fit (centered) inside tw×th. */
     fun fitTo(tw: Int, th: Int): Frames {
         if (tw == w && th == h) return this

@@ -551,7 +551,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
                     _shown.update { it + (role to Shown(Message("sticker:$role", m.name, MsgKind.ANIMATION), f)) }
                     val animated = f.count > 1
                     if (_power.value) pushAndAwait(role, f, m.name)
-                    delay(if (animated) f.delays.sum().toLong() else STATIC_HOLD_MS)
+                    delay(if (animated) f.playbackMs() else STATIC_HOLD_MS)
                     // Freeze on the last frame with a plain static upload: a single-frame image
                     // can't loop or restart no matter what the panel firmware does with GIF timing.
                     if (_power.value && animated) {

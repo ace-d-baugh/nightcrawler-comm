@@ -553,8 +553,13 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
                     val f = withContext(Dispatchers.Default) { framesFor(m, w, h) }
                     _shown.update { it + (role to Shown(Message("sticker:$role", m.name, MsgKind.ANIMATION), f)) }
                     if (_power.value) pushAndAwait(role, f, m.name)
+                    // Never switch away mid-loop: hold for whole multiples of the animation's own cycle,
+                    // long enough to cover the requested seconds (a static frame has no cycle to respect).
+                    val cycle = f.delays.sum().coerceAtLeast(1)
+                    val holdMs = if (f.count <= 1) item.seconds * 1000L
+                        else ((item.seconds * 1000L + cycle - 1) / cycle) * cycle
+                    delay(holdMs)
                 }
-                delay(item.seconds * 1000L)
                 i++
             }
         }

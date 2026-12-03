@@ -549,11 +549,14 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
                     val (w, h) = dims(role)
                     val f = withContext(Dispatchers.Default) { framesFor(m, w, h) }
                     _shown.update { it + (role to Shown(Message("sticker:$role", m.name, MsgKind.ANIMATION), f)) }
+                    val animated = f.count > 1
                     if (_power.value) pushAndAwait(role, f, m.name)
-                    // Hold for exactly one play-through of the item's own animation (static items have
-                    // no animation to time against, so they get a fixed hold instead).
-                    val holdMs = if (f.count <= 1) STATIC_HOLD_MS else f.delays.sum().toLong()
-                    delay(holdMs)
+                    delay(if (animated) f.delays.sum().toLong() else STATIC_HOLD_MS)
+                    // Freeze on the last frame with a plain static upload: a single-frame image
+                    // can't loop or restart no matter what the panel firmware does with GIF timing.
+                    if (_power.value && animated) {
+                        pushAndAwait(role, Frames(f.w, f.h, listOf(f.pixels.last()), listOf(1000)), m.name)
+                    }
                 }
                 i++
             }

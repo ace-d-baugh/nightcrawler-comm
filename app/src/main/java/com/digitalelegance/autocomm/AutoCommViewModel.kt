@@ -507,6 +507,24 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Upload [f] to [role] and suspend until the panel has actually received it (or gave up), unlike
+     * [queueUpload]'s fire-and-forget queue. The sticker loop needs this: it starts the next item's
+     * on-screen timer only once the transfer is done, so a slow transfer doesn't eat into the time the
+     * item is actually visible.
+     */
+    private suspend fun pushAndAwait(role: String, f: Frames, name: String) {
+        val p = conn(role) ?: run { _log.value = "${_names.value[role]}: not connected (preview only)"; return }
+        val ready = withTimeoutOrNull(20_000) { p.status.first { it == PanelConnection.Status.READY } } != null
+        if (!ready) { _log.value = "${_names.value[role]}: not ready (${p.status.value.name})"; return }
+        _log.value = "${_names.value[role]}: sending \"$name\"…"
+        val ok = withContext(NonCancellable) {
+            val (bytes, gif) = withContext(Dispatchers.Default) { (if (role == "front") f.mirrored() else f).encode() }
+            p.upload(bytes, gif)
+        }
+        _log.value = "${_names.value[role]}: ${if (ok) "showing \"$name\"" else "upload failed"}"
+    }
+
+    /**
      * Bumper-sticker loop for [role]. One item is shown directly; two or more are sent and held one
      * at a time on a timer — never combined into a single GIF, which can overflow the panel's transfer
      * buffer and make it reboot once the loop gets big enough.
@@ -534,7 +552,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
                     val (w, h) = dims(role)
                     val f = withContext(Dispatchers.Default) { framesFor(m, w, h) }
                     _shown.update { it + (role to Shown(Message("sticker:$role", m.name, MsgKind.ANIMATION), f)) }
-                    if (_power.value) queueUpload(role, f, m.name)
+                    if (_power.value) pushAndAwait(role, f, m.name)
                 }
                 delay(item.seconds * 1000L)
                 i++

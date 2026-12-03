@@ -275,6 +275,12 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     fun syncStickers() = saveStickers("rear", _stickers.value["front"] ?: emptyList())
     fun clearStickers() { clearSticker("front"); clearSticker("rear") }
 
+    /** Push both panels' bumper-sticker loops now, even if a panel was mid-edit or never got the latest set. */
+    fun sendStickers() {
+        _active.value = emptyMap()
+        listOf("front", "rear").forEach { showSticker(it) }
+    }
+
     /** All sticker messages for [role], played back to back, each for its time. */
     fun stickerFrames(items: List<StickerItem>, w: Int, h: Int): Frames? {
         val list = items.mapNotNull { i -> message(i.id)?.let { it to i.seconds } }

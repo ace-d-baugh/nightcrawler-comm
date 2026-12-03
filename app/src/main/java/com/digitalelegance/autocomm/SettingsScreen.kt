@@ -161,7 +161,9 @@ fun StickersPage(
     val (w, h) = remember { vm.canvasSize() }
     var picking by remember { mutableStateOf<Pair<String, Int?>?>(null) } // role, index to replace (null = add)
 
-    Page("Bumper Stickers", onBack) {
+    Page("Bumper Stickers", onBack, actions = {
+        FaButton(Fa.PaperPlane, "Send to panels") { vm.sendStickers() }
+    }) {
         Text("Each panel loops through its list when nothing else is showing.", color = Color.Gray)
         listOf("front", "rear").forEach { role ->
             val items = stickers[role].orEmpty()

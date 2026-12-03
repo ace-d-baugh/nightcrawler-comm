@@ -168,12 +168,14 @@ fun StickersPage(
         listOf("front", "rear").forEach { role ->
             val items = stickers[role].orEmpty()
             var frames by remember(role) { mutableStateOf<Frames?>(null) }
-            var sizeKb by remember(role) { mutableStateOf<Int?>(null) }
+            var maxKb by remember(role) { mutableStateOf<Int?>(null) }
             LaunchedEffect(items, messages, w, h) {
                 withContext(Dispatchers.Default) {
-                    val f = vm.stickerFrames(items, w, h)
-                    frames = f
-                    sizeKb = f?.encode()?.first?.size?.let { (it + 1023) / 1024 }
+                    frames = vm.stickerFrames(items, w, h)
+                    // Each item is now sent on its own, so the size that matters is the biggest single upload.
+                    maxKb = items.mapNotNull { vm.message(it.id) }
+                        .maxOfOrNull { m -> vm.framesFor(m, w, h).encode().first.size }
+                        ?.let { (it + 1023) / 1024 }
                 }
             }
             Card(Modifier.fillMaxWidth()) {
@@ -181,7 +183,7 @@ fun StickersPage(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(names[role] ?: role, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
                         Text(
-                            if (items.isEmpty()) "Off" else "${items.size} in loop" + (sizeKb?.let { " · $it KB" } ?: ""),
+                            if (items.isEmpty()) "Off" else "${items.size} in loop" + (maxKb?.let { " · largest send $it KB" } ?: ""),
                             color = Color.Gray,
                         )
                     }

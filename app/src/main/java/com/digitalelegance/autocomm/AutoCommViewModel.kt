@@ -145,6 +145,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     private var started = false
     private val readyJobs = mutableMapOf<String, Job>()
     private val pushJobs = mutableMapOf<String, Job>()
+    private val stickerLoopJobs = mutableMapOf<String, Job>()
 
     init {
         migrate()
@@ -391,6 +392,8 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     fun forget(role: String) {
         prefs.edit().remove(role).apply()
         readyJobs.remove(role)?.cancel()
+        pushJobs.remove(role)?.cancel()
+        stickerLoopJobs.remove(role)?.cancel()
         if (role == "front") { _front.value?.disconnect(); _front.value = null }
         else { _rear.value?.disconnect(); _rear.value = null }
     }
@@ -449,6 +452,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     /** Render [m] for [role], update the preview, and push to the panel if it's ready. */
     private fun show(role: String, m: Message, frames: Frames? = null, produce: ((Int, Int) -> Frames?)? = null) {
         pushJobs[role]?.cancel()
+        stickerLoopJobs.remove(role)?.cancel()
         pushJobs[role] = viewModelScope.launch {
             val (w, h) = dims(role)
             // Always render at this panel's exact size — never rescale (scaling thins 2-px lines).
@@ -502,16 +506,40 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Bumper-sticker loop for [role]. One item is shown directly; two or more are sent and held one
+     * at a time on a timer — never combined into a single GIF, which can overflow the panel's transfer
+     * buffer and make it reboot once the loop gets big enough.
+     */
     private fun showSticker(role: String) {
         val items = _stickers.value[role].orEmpty().filter { message(it.id) != null }
+        stickerLoopJobs.remove(role)?.cancel()
         if (items.isEmpty()) {
             pushJobs[role]?.cancel()
             _shown.update { it - role }
             if (_power.value) blankPanel(role)
             return
         }
-        val names = items.mapNotNull { message(it.id)?.name }.joinToString(" · ")
-        show(role, Message("sticker:$role", names, MsgKind.ANIMATION)) { w, h -> stickerFrames(items, w, h) }
+        if (items.size == 1) {
+            val m = message(items[0].id)!!
+            show(role, Message("sticker:$role", m.name, MsgKind.ANIMATION)) { w, h -> framesFor(m, w, h) }
+            return
+        }
+        pushJobs[role]?.cancel()
+        stickerLoopJobs[role] = viewModelScope.launch {
+            var i = 0
+            while (true) {
+                val item = items[i % items.size]
+                message(item.id)?.let { m ->
+                    val (w, h) = dims(role)
+                    val f = withContext(Dispatchers.Default) { framesFor(m, w, h) }
+                    _shown.update { it + (role to Shown(Message("sticker:$role", m.name, MsgKind.ANIMATION), f)) }
+                    if (_power.value) queueUpload(role, f, m.name)
+                }
+                delay(item.seconds * 1000L)
+                i++
+            }
+        }
     }
 
     fun toggleQuick(index: Int) {
@@ -570,7 +598,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     fun togglePower() {
         if (_power.value) {
             _power.value = false
-            listOf("front", "rear").forEach { role -> pushJobs[role]?.cancel(); blankPanel(role) }
+            listOf("front", "rear").forEach { role -> pushJobs[role]?.cancel(); stickerLoopJobs.remove(role)?.cancel(); blankPanel(role) }
         } else {
             _power.value = true
             listOf("front", "rear").forEach { role ->

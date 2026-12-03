@@ -58,20 +58,20 @@ class Frames(val w: Int, val h: Int, val pixels: List<IntArray>, val delays: Lis
         return Bitmap.createBitmap(opaque, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    /** PNG for a single frame, GIF otherwise. Returns (bytes, isGif). */
-    fun encode(): Pair<ByteArray, Boolean> {
+    /** PNG for a single frame, GIF otherwise. [loop] = false plays once and freezes on the last frame. Returns (bytes, isGif). */
+    fun encode(loop: Boolean = true): Pair<ByteArray, Boolean> {
         if (count == 1) {
             val out = ByteArrayOutputStream()
             bitmap(0).compress(Bitmap.CompressFormat.PNG, 100, out)
             return out.toByteArray() to false
         }
-        return GifWriter.encode(this) to true
+        return GifWriter.encode(this, loop) to true
     }
 }
 
 object GifWriter {
 
-    fun encode(f: Frames): ByteArray {
+    fun encode(f: Frames, loop: Boolean = true): ByteArray {
         val rgbFrames = f.pixels.map { fr -> IntArray(fr.size) { if (fr[it] ushr 24 == 0) 0 else fr[it] and 0xFFFFFF } }
 
         // Palette: exact colors if they fit, else a 6x6x6 cube.
@@ -109,10 +109,12 @@ object GifWriter {
             val c = if (i < palette.size) palette[i] else 0
             out.write(c shr 16 and 0xFF); out.write(c shr 8 and 0xFF); out.write(c and 0xFF)
         }
-        // Loop forever
-        out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
-        out.write("NETSCAPE2.0".toByteArray())
-        out.write(byteArrayOf(3, 1, 0, 0, 0))
+        // Loop forever, unless the caller wants it to play once and freeze on the last frame.
+        if (loop) {
+            out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
+            out.write("NETSCAPE2.0".toByteArray())
+            out.write(byteArrayOf(3, 1, 0, 0, 0))
+        }
 
         val minCode = max(2, bits)
         rgbFrames.forEachIndexed { k, fr ->

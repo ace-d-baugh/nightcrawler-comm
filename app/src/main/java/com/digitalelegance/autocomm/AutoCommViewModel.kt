@@ -29,7 +29,7 @@ import java.util.UUID
 data class FoundPanel(val name: String, val address: String, val rssi: Int)
 
 /** One entry in a bumper-sticker loop. */
-data class StickerItem(val id: String, val seconds: Int = 5)
+data class StickerItem(val id: String)
 
 /** What a panel is (or would be) showing. */
 class Shown(val msg: Message, val frames: Frames)
@@ -159,7 +159,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
             prefs.getString("stickers_v4_$role", null)?.let { raw ->
                 runCatching {
                     val a = JSONArray(raw)
-                    (0 until a.length()).map { a.getJSONObject(it) }.map { StickerItem(it.getString("id"), it.optInt("sec", 5)) }
+                    (0 until a.length()).map { a.getJSONObject(it) }.map { StickerItem(it.getString("id")) }
                 }.getOrNull()
             } ?: listOfNotNull(prefs.getString("sticker_v3_$role", null)?.let { StickerItem(it) })
         }
@@ -253,7 +253,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun saveStickers(role: String, list: List<StickerItem>) {
         prefs.edit().putString("stickers_v4_$role", JSONArray().apply {
-            list.forEach { put(JSONObject().put("id", it.id).put("sec", it.seconds)) }
+            list.forEach { put(JSONObject().put("id", it.id)) }
         }.toString()).apply()
         _stickers.update { it + (role to list) }
         val busy = _active.value.containsKey(role)
@@ -269,9 +269,6 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
     fun moveStickerItem(role: String, from: Int, to: Int) = editStickers(role) {
         if (from in it.indices && to in it.indices) { val t = it[from]; it[from] = it[to]; it[to] = t }
     }
-    fun setStickerSeconds(role: String, index: Int, seconds: Int) = editStickers(role) {
-        if (index in it.indices) it[index] = it[index].copy(seconds = seconds.coerceIn(1, 120))
-    }
     fun clearSticker(role: String) = saveStickers(role, emptyList())
     fun syncStickers() = saveStickers("rear", _stickers.value["front"] ?: emptyList())
     fun clearStickers() { clearSticker("front"); clearSticker("rear") }
@@ -282,22 +279,17 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
         listOf("front", "rear").forEach { showSticker(it) }
     }
 
-    /** All sticker messages for [role], played back to back, each for its time. */
+    /** Preview of [items] played back to back, each for one play-through of its own animation. */
     fun stickerFrames(items: List<StickerItem>, w: Int, h: Int): Frames? {
-        val list = items.mapNotNull { i -> message(i.id)?.let { it to i.seconds } }
+        val list = items.mapNotNull { message(it.id) }
         if (list.isEmpty()) return null
-        if (list.size == 1) return framesFor(list[0].first, w, h)
+        if (list.size == 1) return framesFor(list[0], w, h)
         val px = ArrayList<IntArray>()
         val d = ArrayList<Int>()
-        list.forEach { (m, sec) ->
+        list.forEach { m ->
             val f = framesFor(m, w, h)
-            val ms = sec * 1000
-            if (f.count == 1) { px += f.pixels[0]; d += ms }
-            else {
-                val cycle = f.delays.sum().coerceAtLeast(1)
-                val reps = (ms / cycle).coerceIn(1, maxOf(1, 400 / f.count))
-                repeat(reps) { px.addAll(f.pixels); d.addAll(f.delays) }
-            }
+            if (f.count == 1) { px += f.pixels[0]; d += STATIC_HOLD_MS.toInt() }
+            else { px.addAll(f.pixels); d.addAll(f.delays) }
         }
         return Frames(w, h, px, d)
     }
@@ -510,7 +502,10 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
      * Upload [f] to [role] and suspend until the panel has actually received it (or gave up), unlike
      * [queueUpload]'s fire-and-forget queue. The sticker loop needs this: it starts the next item's
      * on-screen timer only once the transfer is done, so a slow transfer doesn't eat into the time the
-     * item is actually visible.
+     * item is actually visible. The GIF's own loop is left off: the panel plays it once and freezes on
+     * the last frame, instead of restarting it while we're still holding it on screen or mid-transfer
+     * to the next item; it plays from the beginning again next time its turn comes back around, since
+     * each turn is a fresh upload.
      */
     private suspend fun pushAndAwait(role: String, f: Frames, name: String) {
         val p = conn(role) ?: run { _log.value = "${_names.value[role]}: not connected (preview only)"; return }
@@ -518,7 +513,9 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
         if (!ready) { _log.value = "${_names.value[role]}: not ready (${p.status.value.name})"; return }
         _log.value = "${_names.value[role]}: sending \"$name\"…"
         val ok = withContext(NonCancellable) {
-            val (bytes, gif) = withContext(Dispatchers.Default) { (if (role == "front") f.mirrored() else f).encode() }
+            val (bytes, gif) = withContext(Dispatchers.Default) {
+                (if (role == "front") f.mirrored() else f).encode(loop = false)
+            }
             p.upload(bytes, gif)
         }
         _log.value = "${_names.value[role]}: ${if (ok) "showing \"$name\"" else "upload failed"}"
@@ -553,11 +550,9 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
                     val f = withContext(Dispatchers.Default) { framesFor(m, w, h) }
                     _shown.update { it + (role to Shown(Message("sticker:$role", m.name, MsgKind.ANIMATION), f)) }
                     if (_power.value) pushAndAwait(role, f, m.name)
-                    // Never switch away mid-loop: hold for whole multiples of the animation's own cycle,
-                    // long enough to cover the requested seconds (a static frame has no cycle to respect).
-                    val cycle = f.delays.sum().coerceAtLeast(1)
-                    val holdMs = if (f.count <= 1) item.seconds * 1000L
-                        else ((item.seconds * 1000L + cycle - 1) / cycle) * cycle
+                    // Hold for exactly one play-through of the item's own animation (static items have
+                    // no animation to time against, so they get a fixed hold instead).
+                    val holdMs = if (f.count <= 1) STATIC_HOLD_MS else f.delays.sum().toLong()
                     delay(holdMs)
                 }
                 i++
@@ -641,5 +636,7 @@ class AutoCommViewModel(app: Application) : AndroidViewModel(app) {
         const val VOICE_ID = "voice"
         const val STUDIO_ID = "studio"
         private const val BLANK = "\u0000off"
+        /** How long a static (non-animated) bumper-sticker item is held, since it has no cycle of its own. */
+        private const val STATIC_HOLD_MS = 5000L
     }
 }

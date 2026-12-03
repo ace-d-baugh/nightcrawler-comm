@@ -16,7 +16,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -206,12 +205,6 @@ fun StickersPage(
                                 FaButton(Fa.Rotate, "Switch", size = 44) { picking = role to i }
                                 FaButton(Fa.TrashCan, "Remove", size = 44) { vm.removeStickerItem(role, i) }
                                 FaButton(Fa.AngleDown, "Move down", enabled = i < items.lastIndex, size = 44) { vm.moveStickerItem(role, i, i + 1) }
-                                Spacer(Modifier.weight(1f))
-                                if (items.size > 1) {
-                                    FaButton(Fa.Minus, "Shorter", enabled = item.seconds > 1, size = 36) { vm.setStickerSeconds(role, i, item.seconds - 1) }
-                                    Text("${item.seconds}s", Modifier.width(40.dp), color = Color.White, textAlign = TextAlign.Center)
-                                    FaButton(Fa.Plus, "Longer", enabled = item.seconds < 120, size = 36) { vm.setStickerSeconds(role, i, item.seconds + 1) }
-                                }
                             }
                         }
                     }

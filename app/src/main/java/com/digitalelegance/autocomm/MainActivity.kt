@@ -1,7 +1,9 @@
 package com.digitalelegance.autocomm
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.digitalelegance.autocomm.ble.PanelConnection
 
@@ -112,6 +116,13 @@ fun AutoCommApp(vm: AutoCommViewModel = viewModel()) {
 
     BackHandler(enabled = screen != Screen.MAIN, onBack = back)
 
+    // Main can rotate freely (landscape while driving); every other screen stays portrait-only.
+    LaunchedEffect(screen) {
+        (ctx as? Activity)?.requestedOrientation =
+            if (screen == Screen.MAIN) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+
     when (screen) {
         Screen.MAIN -> MainScreen(vm, onFind, onRename) { screen = Screen.SETTINGS }
         Screen.SETTINGS -> SettingsHome(onOpen = { p ->
@@ -146,16 +157,6 @@ fun AutoCommApp(vm: AutoCommViewModel = viewModel()) {
 @Composable
 private fun MainScreen(vm: AutoCommViewModel, onFind: (String) -> Unit, onRename: (String) -> Unit, onSettings: () -> Unit) {
     val ctx = LocalContext.current
-    val front by vm.front.collectAsStateWithLifecycle()
-    val rear by vm.rear.collectAsStateWithLifecycle()
-    val log by vm.log.collectAsStateWithLifecycle()
-    val quick by vm.quick.collectAsStateWithLifecycle()
-    val messages by vm.messages.collectAsStateWithLifecycle()
-    val active by vm.active.collectAsStateWithLifecycle()
-    val power by vm.power.collectAsStateWithLifecycle()
-    val shown by vm.shown.collectAsStateWithLifecycle()
-    val names by vm.names.collectAsStateWithLifecycle()
-
     var target by remember { mutableStateOf(Target.BOTH) }
     var showVoice by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -165,9 +166,43 @@ private fun MainScreen(vm: AutoCommViewModel, onFind: (String) -> Unit, onRename
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) showVoice = true
     }
+    val onMic: () -> Unit = {
+        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) showVoice = true
+        else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
+        if (maxWidth > maxHeight) {
+            MainBodyLandscape(vm, target, { target = it }, pager, scope, onFind, onRename, onMic)
+        } else {
+            MainBodyPortrait(vm, target, { target = it }, pager, scope, onFind, onRename, onMic, onSettings)
+        }
+    }
+
+    if (showVoice) VoiceDialog(
+        onSend = { vm.sendVoice(it, target); showVoice = false },
+        onDismiss = { showVoice = false }
+    )
+}
+
+@Composable
+private fun MainBodyPortrait(
+    vm: AutoCommViewModel,
+    target: Target, setTarget: (Target) -> Unit,
+    pager: PagerState, scope: CoroutineScope,
+    onFind: (String) -> Unit, onRename: (String) -> Unit, onMic: () -> Unit, onSettings: () -> Unit,
+) {
+    val front by vm.front.collectAsStateWithLifecycle()
+    val rear by vm.rear.collectAsStateWithLifecycle()
+    val quick by vm.quick.collectAsStateWithLifecycle()
+    val messages by vm.messages.collectAsStateWithLifecycle()
+    val active by vm.active.collectAsStateWithLifecycle()
+    val power by vm.power.collectAsStateWithLifecycle()
+    val shown by vm.shown.collectAsStateWithLifecycle()
+    val names by vm.names.collectAsStateWithLifecycle()
 
     Column(
-        Modifier.fillMaxSize().background(Bg).padding(16.dp),
+        Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -191,7 +226,7 @@ private fun MainScreen(vm: AutoCommViewModel, onFind: (String) -> Unit, onRename
             }
         }
 
-        TargetSelector(target, { target = it })
+        TargetSelector(target, setTarget)
 
         BoxWithConstraints(Modifier.weight(1f)) {
         val gap = 10.dp
@@ -269,20 +304,135 @@ private fun MainScreen(vm: AutoCommViewModel, onFind: (String) -> Unit, onRename
                     .clip(CircleShape)
                     .background(MicRed)
                     .border(3.dp, Color.White.copy(alpha = 0.85f), CircleShape)
-                    .clickable {
-                        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) showVoice = true
-                        else micPerm.launch(Manifest.permission.RECORD_AUDIO)
-                    },
+                    .clickable(onClick = onMic),
                 contentAlignment = Alignment.Center
             ) { Icon(Fa.Microphone, "Microphone", Modifier.size(52.dp), tint = Color.White) }
             RoundIcon(Fa.Gear, "Settings", tint = Color.White, glow = false, size = 80.dp, onClick = onSettings)
         }
     }
+}
 
-    if (showVoice) VoiceDialog(
-        onSend = { vm.sendVoice(it, target); showVoice = false },
-        onDismiss = { showVoice = false }
-    )
+/**
+ * Landscape layout for the driving screen (sunglasses + portrait LCD polarization don't mix).
+ * Settings and the app title are dropped to reclaim vertical space; everything else — panel
+ * pills, LED previews, all direction/quick/set buttons, power and mic — stays, just reflowed:
+ * the quick-response grid becomes 2 rows × 6 columns (still 12 per set) to use the width.
+ */
+@Composable
+private fun MainBodyLandscape(
+    vm: AutoCommViewModel,
+    target: Target, setTarget: (Target) -> Unit,
+    pager: PagerState, scope: CoroutineScope,
+    onFind: (String) -> Unit, onRename: (String) -> Unit, onMic: () -> Unit,
+) {
+    val front by vm.front.collectAsStateWithLifecycle()
+    val rear by vm.rear.collectAsStateWithLifecycle()
+    val quick by vm.quick.collectAsStateWithLifecycle()
+    val messages by vm.messages.collectAsStateWithLifecycle()
+    val active by vm.active.collectAsStateWithLifecycle()
+    val power by vm.power.collectAsStateWithLifecycle()
+    val shown by vm.shown.collectAsStateWithLifecycle()
+    val names by vm.names.collectAsStateWithLifecycle()
+
+    val (dw, dh) = remember(front, rear) { vm.canvasSize() }
+    val frontFrames = if (power) shown["front"]?.frames else null
+    val rearFrames = if (power) shown["rear"]?.frames else null
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Slim status strip: pills + shrunk previews + target selector. No title, no settings here.
+        Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PanelPill(names["front"] ?: "Front", front, dotFirst = false, { onFind("front") }, { onRename("front") }, { vm.reconnect("front") }, { vm.forget("front") })
+            LedPreview(frontFrames, dw, dh, Modifier.weight(1f).widthIn(max = 160.dp))
+            TargetSelector(target, setTarget, Modifier.width(220.dp), height = 48)
+            LedPreview(rearFrames, dw, dh, Modifier.weight(1f).widthIn(max = 160.dp))
+            PanelPill(names["rear"] ?: "Rear", rear, dotFirst = true, { onFind("rear") }, { onRename("rear") }, { vm.reconnect("rear") }, { vm.forget("rear") })
+        }
+
+        BoxWithConstraints(Modifier.weight(1f)) {
+        val gap = 10.dp
+        val tileH = (maxHeight - gap * 3) / 4 // directions + 2 grid rows + set row, same height
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
+            // Fixed top row: Left, U-Turn, Hazard, Right
+            Row(Modifier.height(tileH), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                vm.directions.forEach { m ->
+                    val id = m.id
+                    val t = Target.BOTH // signals always go to both panels
+                    val icon = when (m.id) {
+                        "dir0" -> Fa.ArrowLeft
+                        "dir1" -> Icons.Filled.UTurnLeft
+                        "dir3" -> Fa.TriangleExclamation
+                        else -> Fa.ArrowRight
+                    }
+                    val big = m.id == "dir1"
+                    Tile(id in active.values, rgb(m.style.color), true, { vm.toggle(id, m, t) }, Modifier.weight(1f)) {
+                        Icon(icon, m.name, Modifier.size(if (big) 48.dp else 36.dp), tint = if (id in active.values) rgb(m.style.color) else Color.White)
+                    }
+                }
+            }
+            // Quick-response sets, reflowed to 2 rows × 6 columns for the wider landscape aspect.
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().height(tileH * 2 + gap), pageSpacing = 16.dp) { page ->
+                val set = page % QUICK_SETS
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    (0 until SET_SLOTS / 6).forEach { r ->
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            (0 until 6).forEach { c ->
+                                val idx = set * SET_SLOTS + r * 6 + c
+                                val key = "q$idx"
+                                val m = messages.firstOrNull { it.id == quick.getOrNull(idx) }
+                                val accent = if (m == null || !m.isText) Color.White else rgb(m.style.color)
+                                Tile(key in active.values, accent, m != null, { vm.toggleQuick(idx) }, Modifier.weight(1f)) {
+                                    MessageFace(m, Modifier.fillMaxSize().padding(4.dp), fontSize = 14)
+                                    if (m != null) TargetDot(m.target, Modifier.align(Alignment.TopEnd).padding(6.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Set buttons
+            val curSet = pager.currentPage % QUICK_SETS
+            Row(Modifier.height(tileH), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                (0 until QUICK_SETS).forEach { s ->
+                    val sel = s == curSet
+                    Tile(sel, Color.White, true, {
+                        var d = s - curSet
+                        if (d > QUICK_SETS / 2) d -= QUICK_SETS
+                        if (d < -QUICK_SETS / 2) d += QUICK_SETS
+                        scope.launch { pager.animateScrollToPage(pager.currentPage + d) }
+                    }, Modifier.weight(1f)) {
+                        Text(setName(s), color = if (sel) Color.White else Color.Gray, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().height(96.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RoundIcon(
+                Fa.PowerOff, "Power",
+                tint = if (power) Color.White else Color(0xFF5A5A5A), glow = power,
+                size = 72.dp, onClick = { vm.togglePower() }
+            )
+            Spacer(Modifier.width(56.dp))
+            Box(
+                Modifier
+                    .size(96.dp)
+                    .shadow(12.dp, CircleShape, ambientColor = MicRed, spotColor = MicRed)
+                    .clip(CircleShape)
+                    .background(MicRed)
+                    .border(3.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                    .clickable(onClick = onMic),
+                contentAlignment = Alignment.Center
+            ) { Icon(Fa.Microphone, "Microphone", Modifier.size(46.dp), tint = Color.White) }
+        }
+    }
 }
 
 @Composable
